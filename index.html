@@ -59,6 +59,9 @@ input { font: inherit; color: inherit; font-size: 16px; } /* 16px未満だとiPh
 .badge { font-size: 11px; background: var(--accent); color: #fff; border-radius: 10px; padding: 0 6px; min-width: 18px; text-align: center; line-height: 17px; }
 .sync { width: 8px; height: 8px; border-radius: 50%; background: var(--done); flex: none; }
 .sync.off { background: var(--danger); }
+.ldlink { flex: none; display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px 6px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; font-weight: 700; color: var(--muted); text-decoration: none; }
+.ldlink:hover { background: var(--panel2); color: var(--text); }
+.ldlink img { width: 20px; height: 20px; border-radius: 5px; }
 .offbar { position: sticky; top: calc(var(--top-h) + env(safe-area-inset-top)); z-index: 19; background: #fff4d6; color: #7a5200; border-bottom: 1px solid #f1d48a; font-size: 13px; font-weight: 600; text-align: center; padding: 6px 12px; }
 
 /* ---- common controls ---- */
@@ -433,6 +436,13 @@ button.lrow:hover { background: var(--hover); }
 .memo-in input:focus { border-color: var(--accent); }
 .memo-in input::placeholder { color: var(--text); opacity: .8; }
 .memo-in .btn { flex: none; }
+.smoke-bar { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.sm-t { flex: 1; min-width: 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sm-t b { color: var(--text); font-size: 14px; }
+.sm-ago { white-space: nowrap; }
+.smoke-bar .sm-add { flex: none; padding: 5px 14px; }
+.lrow.smoke { background: color-mix(in srgb, #95a5a6 10%, transparent); cursor: pointer; }
+.lic.smoke-ic { --c: #95a5a6; }
 .rep-nav { display: flex; align-items: center; gap: 4px; margin: 2px 0 10px; }
 .rep-nav strong { flex: 1; text-align: center; font-size: 16px; }
 .rep-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
@@ -697,6 +707,7 @@ const storedSession = () => {
 
 // LifeOS / 7つの習慣 と同じ Supabase プロジェクト・同じアカウントを使う（テーブルは tb_ プレフィックス）
 const sb = createClient('https://aowozgaddvxfrmxvhdms.supabase.co', 'sb_publishable_UoEj1KjRpaoCH1f__MplAw_Yd6NOY0L', { global: { fetch: netFetch } })
+const LIFEDASH_URL = 'https://tanakax-y.github.io/life-dashboard/'   // ヘッダーから開く姉妹アプリ
 const DEFAULT_COLUMNS = ['未着手', '進行中', '完了']
 const DEFAULT_CATEGORIES = [['家族', '#3498db'], ['仕事', '#e84393'], ['勉強', '#f1c40f']]
 
@@ -1589,7 +1600,7 @@ function useLog(userId, notify) {
     let t
     const soon = () => { clearTimeout(t); t = setTimeout(load, 600) }
     const ch = sb.channel('tb-log-' + userId)
-    for (const table of ['tb_actions', 'tb_logs', 'tb_daily_items', 'tb_daily_values', 'tb_memos']) ch.on('postgres_changes', { event: '*', schema: 'public', table }, soon)
+    for (const table of ['tb_actions', 'tb_logs', 'tb_daily_items', 'tb_daily_values', 'tb_memos', 'tb_smokes']) ch.on('postgres_changes', { event: '*', schema: 'public', table }, soon)
     ch.subscribe()
     const onVis = () => document.visibilityState === 'visible' && load()
     document.addEventListener('visibilitychange', onVis)
@@ -1656,6 +1667,30 @@ function useLog(userId, notify) {
       async updateMemo(id, patch) {
         const { error } = await sb.from('tb_memos').update({ ...patch, updated_at: now() }).eq('id', id)
         if (!fail(error)) bump()
+      },
+      // タバコ：1本ごとに時刻だけを記録（何本目か・前回からの経過時間を出す）
+      async addSmoke(at = now(), label = `${clock(at)} に1本`) {
+        const s = { id: uuid(), at }
+        const { error } = await sb.from('tb_smokes').insert({ ...s, user_id: userId })
+        if (fail(error)) return
+        bump()
+        notifyRef.current(`🚬 ${label}を記録しました`, async () => {
+          const { error } = await sb.from('tb_smokes').delete().eq('id', s.id)
+          if (!fail(error)) bump()
+        })
+      },
+      async updateSmoke(id, at) {
+        const { error } = await sb.from('tb_smokes').update({ at }).eq('id', id)
+        if (!fail(error)) bump()
+      },
+      async deleteSmoke(s) {
+        const { error } = await sb.from('tb_smokes').delete().eq('id', s.id)
+        if (fail(error)) return
+        bump()
+        notifyRef.current('タバコの記録を削除しました', async () => {
+          const { error } = await sb.from('tb_smokes').insert({ id: s.id, at: s.at, user_id: userId })
+          if (!fail(error)) bump()
+        })
       },
       async deleteMemo(m) {
         const { error } = await sb.from('tb_memos').delete().eq('id', m.id)
@@ -1774,6 +1809,30 @@ const LogRow = ({ l, a, now, onClick }) => html`
     <span class="ldur">${hms(logMs(l, now))}</span>
   </button>`
 
+// タバコ：経過時間を「1時間23分」「2日3時間」のように
+const agoText = ms => {
+  const m = Math.floor(Math.max(0, ms) / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24)
+  return d ? `${d}日${h % 24}時間` : h ? `${h}時間${m % 60}分` : `${m}分`
+}
+// 「今日の記録」の間に挟むタバコの1本（n本目・前回からの間隔）
+function SmokeRow({ s, n, gap, onEdit }) {
+  return html`
+    <div class="lrow memo smoke" role="button" tabindex="0" title="タップで時刻の変更・削除" onClick=${() => onEdit(s)} onKeyDown=${e => e.key === 'Enter' && onEdit(s)}>
+      <span class="lic memo-ic smoke-ic">🚬</span>
+      <span class="lmain"><b>${n}本目</b>${gap != null && html`<small>前回から ${agoText(gap)}</small>`}</span>
+      <time class="stamp" datetime=${s.at}>${clock(s.at)}</time>
+    </div>`
+}
+function SmokeModal({ s, onSave, onDelete, onClose }) {
+  const [at, setAt] = useState(toLocalInput(s.at))
+  const save = () => { const d = new Date(at); if (!isNaN(d)) onSave(d.toISOString()); onClose() }
+  return html`<${Modal} title="🚬 タバコの記録" onClose=${onClose}>
+    <div class="field"><label>吸った日時</label><input type="datetime-local" value=${at} onInput=${e => setAt(e.target.value)} /></div>
+    <div class="acts"><button class="btn danger" onClick=${() => { onDelete(s); onClose() }}>削除</button><span class="grow"></span>
+      <button class="btn ghost" onClick=${onClose}>キャンセル</button><button class="btn" onClick=${save}>保存</button></div>
+  <//>`
+}
+
 // 「今日の記録」の間に挟むメモ。右端に記録日時と ••• メニュー
 function MemoRow({ m, columns, onEdit, onDelete, copyTo }) {
   return html`
@@ -1827,10 +1886,34 @@ function RecordView({ L, B, notify, openLog, openActions, newAction }) {
       .then(({ data }) => alive && data && setMemos(data))
     return () => { alive = false }
   }, [version, day])
+  // タバコ：表示中の日の分（＋その前の1本）と、今日の本数・最後の1本
+  const [smk, setSmk] = useState({ day: [], prev: null, today: [], last: null })
+  const [editSmoke, setEditSmoke] = useState(null)
+  useEffect(() => {
+    let alive = true
+    const range = async (f, t) => (await sb.from('tb_smokes').select('id,at').gte('at', f.toISOString()).lt('at', t.toISOString()).order('at')).data || []
+    const before = async f => (await sb.from('tb_smokes').select('id,at').lt('at', f.toISOString()).order('at', { ascending: false }).limit(1)).data?.[0] || null
+    const s = keyToDate(day), t0 = keyToDate(todayKey()), same = day === todayKey()
+    Promise.all([range(s, addDays(s, 1)), before(s), same ? null : range(t0, addDays(t0, 1)), same ? null : before(t0)]).then(([d, p, td, tp]) => {
+      if (!alive) return
+      const tl = same ? d : td, tprev = same ? p : tp
+      setSmk({ day: d, prev: p, today: tl, last: tl.length ? tl[tl.length - 1] : tprev })
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [version, day])
+  const addSmoke = () => {
+    const at = new Date().toISOString(), tmp = { id: 'tmp-' + at, at }, n = smk.today.length + 1
+    setSmk(p => ({ ...p, today: [...p.today, tmp], last: tmp, day: isToday ? [...p.day, tmp] : p.day }))
+    act.addSmoke(at, `今日${n}本目`)
+  }
+  const smokeRows = smk.day.map((s, i) => {
+    const prev = i ? smk.day[i - 1] : smk.prev
+    return { t: s.at, s, n: i + 1, gap: prev ? Date.parse(s.at) - Date.parse(prev.at) : null }
+  })
   const addMemo = e => { e.preventDefault(); const t = memo.trim(); if (!t) return; setMemo(''); act.addMemo(t) }
   const copyTo = (m, col) => { B.act.addItem(m.content, col ? col.id : null); notify(col ? `ボードの「${col.title}」にコピーしました` : 'Inboxにコピーしました') }
   // 記録とメモを時刻の新しい順に混ぜて並べる
-  const timeline = [...today.map(l => ({ t: l.started_at, l })), ...memos.map(m => ({ t: m.created_at, m }))].sort((a, b) => (a.t < b.t ? 1 : -1))
+  const timeline = [...today.map(l => ({ t: l.started_at, l })), ...memos.map(m => ({ t: m.created_at, m })), ...smokeRows].sort((a, b) => (a.t < b.t ? 1 : -1))
   const byId = Object.fromEntries(actions.map(a => [a.id, a]))
   const newLog = () => { const e = isToday ? new Date() : new Date(dd.getTime() + 12 * 3600000), s = new Date(e - 60 * 60000); openLog({ started_at: s.toISOString(), ended_at: e.toISOString() }) }
 
@@ -1871,6 +1954,10 @@ function RecordView({ L, B, notify, openLog, openActions, newAction }) {
         onInput=${e => setMemo(e.target.value)} onKeyDown=${e => { if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) e.preventDefault() }} />
       <button class="btn" disabled=${!memo.trim()}>メモ</button>
     </form>
+    <div class="smoke-bar">
+      <span class="sm-t">🚬 今日 <b>${smk.today.length}</b> 本${smk.last && html`<span class="sm-ago">・前回から <b>${agoText(now - Date.parse(smk.last.at))}</b></span>`}</span>
+      <button class="btn sub sm-add" onClick=${addSmoke}>＋1本</button>
+    </div>
     <div class=${'agrid' + (pd.drag ? ' sorting' : '')}>
       ${vis.map((a, i) => html`
         <button key=${a.id} data-id=${a.id} data-drag
@@ -1892,9 +1979,11 @@ function RecordView({ L, B, notify, openLog, openActions, newAction }) {
       </span><span class="chips"><button class="chip" onClick=${newLog}>＋ あとから記録</button><button class="chip" onClick=${openActions}>⚙ 編集</button></span></div>
     ${timeline.length ? html`<div class="list">${timeline.map(x => x.l
         ? html`<${LogRow} key=${x.l.id} l=${x.l} a=${byId[x.l.action_id]} now=${now} onClick=${() => openLog(x.l)} />`
+        : x.s ? html`<${SmokeRow} key=${x.s.id} s=${x.s} n=${x.n} gap=${x.gap} onEdit=${s => !s.id.startsWith('tmp-') && setEditSmoke(s)} />`
         : html`<${MemoRow} key=${x.m.id} m=${x.m} columns=${B.columns} onEdit=${setEditMemo} onDelete=${act.deleteMemo} copyTo=${copyTo} />`)}</div>`
       : html`<div class="empty list">${isToday ? '今日の記録はまだありません。付け忘れたときは「＋ あとから記録」で追加できます。' : 'この日の記録はありません。'}</div>`}
-    ${editMemo && html`<${MemoModal} memo=${editMemo} onSave=${p => act.updateMemo(editMemo.id, p)} onClose=${() => setEditMemo(null)} />`}`
+    ${editMemo && html`<${MemoModal} memo=${editMemo} onSave=${p => act.updateMemo(editMemo.id, p)} onClose=${() => setEditMemo(null)} />`}
+    ${editSmoke && html`<${SmokeModal} s=${editSmoke} onSave=${at => act.updateSmoke(editSmoke.id, at)} onDelete=${act.deleteSmoke} onClose=${() => setEditSmoke(null)} />`}`
 }
 
 function Donut({ parts, total, center }) {
@@ -2639,6 +2728,7 @@ function Main({ session }) {
       <div class="brand"><img src="icon.svg" alt="" /><span>TaskBoard</span></div>
       <strong class="ptitle">${TABS.find(t => t[0] === tab)[2]}${tab !== 'record' && runAct ? html` <small class="runic" title=${runAct.name + ' を記録中'}>${runAct.icon}</small>` : ''}</strong>
       <nav class="tabs">${TABS.map(t => tabBtn(t, false))}</nav>
+      <a class="ldlink" href=${LIFEDASH_URL} target="_blank" rel="noopener" title="LifeDashboard を開く" aria-label="LifeDashboard を開く"><img src=${LIFEDASH_URL + 'icon.svg'} alt="" /><span>LifeDash</span></a>
       <span class=${'sync' + (online && !offline ? '' : ' off')} title=${offline ? 'オフライン' : online ? '同期中' : '同期できていません'}></span>
       <${DotMenu} label="アカウント" render=${close => html`
         <div class="msec" style="font-weight:400">${session.user.email}</div>
