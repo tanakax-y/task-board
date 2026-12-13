@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "TaskBoard に送る",
+  "version": "1.0.0",
+  "description": "選んだ文章・リンク・ページを右クリックで TaskBoard の Inbox に送ります。",
+  "icons": { "128": "icon.png" },
+  "action": { "default_title": "このページを TaskBoard の Inbox に送る", "default_icon": "icon.png" },
+  "background": { "service_worker": "background.js" },
+  "permissions": ["contextMenus", "activeTab"],
+  "host_permissions": ["https://tanakax-y.github.io/task-board/*"],
+  "commands": {
+    "_execute_action": { "suggested_key": { "default": "Alt+Shift+I" }, "description": "このページを Inbox に送る" }
+  }
+}

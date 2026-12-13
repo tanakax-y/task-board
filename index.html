@@ -655,6 +655,16 @@ button.lrow:hover { background: var(--hover); }
 .msg { font-size: 13px; margin-top: 10px; text-align: center; }
 .msg.err { color: var(--danger); }
 .link { display: block; margin: 14px auto 0; color: var(--accent); font-size: 13px; }
+
+/* ---- クイック追加（Chrome 拡張の右クリックから開く小さな画面） ---- */
+.quick .auth-card { max-width: 400px; padding: 20px 20px 16px; }
+.quick h2 { font-size: 16px; text-align: center; margin-bottom: 12px; }
+.quick h2.ok { color: var(--accent); }
+.quick h2.err { color: var(--danger); }
+.quick-c { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 4.5em; overflow: hidden; }
+.quick-n { margin-top: 6px; font-size: 12px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 3em; overflow: hidden; }
+.quick-b { display: flex; gap: 8px; justify-content: center; margin-top: 16px; }
+.quick .btn { width: auto; padding: 7px 14px; }
 </style>
 </head>
 <body>
@@ -732,6 +742,14 @@ function dayLabel(k) {
   return d.getFullYear() !== new Date().getFullYear() ? `${d.getFullYear()}/${base}` : base
 }
 const isEnter = e => e.key === 'Enter' && !e.isComposing && e.keyCode !== 229   // 日本語変換の確定Enterは無視
+// Chrome 拡張（右クリック →「Inbox に送る」）から #add?content=…&note=…&id=… で開かれたときの中身
+const QUICK = (() => {
+  if (!location.hash.startsWith('#add?')) return null
+  const p = new URLSearchParams(location.hash.slice(5))
+  const content = (p.get('content') || '').trim().slice(0, 1000)
+  const id = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(p.get('id') || '') ? p.get('id') : uuid()
+  return content ? { id, content, note: (p.get('note') || '').trim().slice(0, 20000) } : null
+})()
 const byCreatedDesc = (a, b) => (a.created_at < b.created_at ? 1 : -1)
 function useLS(key, init) {
   const [v, setV] = useState(() => localStorage.getItem(key) ?? init)
@@ -2782,6 +2800,36 @@ function Auth() {
     </form></div>`
 }
 
+// 受け取った内容を Inbox に1件追加して、少し待ってウィンドウを閉じる。
+// 同じ id で二重に送られても（再読み込みなど）1件だけになるよう、重複エラーは「追加済み」とみなす。
+function QuickAdd({ session, q }) {
+  const [state, setState] = useState('busy')   // busy → ok / err
+  const [err, setErr] = useState('')
+  const send = useCallback(async () => {
+    setState('busy'); setErr('')
+    const { error } = await sb.from('tb_items').insert({ id: q.id, content: q.content, note: q.note, done: false, done_at: null,
+      column_id: null, position: 0, created_at: new Date().toISOString(), subtasks: [], due: null, category_id: null, user_id: session.user.id })
+    if (error && error.code !== '23505') { setErr(failMsg(error)); setState('err'); return }
+    setState('ok')
+    history.replaceState(null, '', location.pathname + location.search + '#added')   // 拡張はこれを見てウィンドウを閉じる
+    setTimeout(() => window.close(), 1200)
+  }, [q, session.user.id])
+  useEffect(() => { send() }, [send])
+  const openApp = () => { location.replace(location.pathname + location.search) }
+  return html`
+    <div class="auth quick"><div class="auth-card" role="status">
+      <h2 class=${state}>${state === 'busy' ? 'Inbox に追加中…' : state === 'ok' ? '✓ Inbox に追加しました' : '追加できませんでした'}</h2>
+      <div class="quick-c">${q.content}</div>
+      ${q.note && html`<div class="quick-n">${q.note}</div>`}
+      ${err && html`<div class="msg err">${err}</div>`}
+      <div class="quick-b">
+        ${state === 'err' && html`<button class="btn" onClick=${send}>もう一度</button>`}
+        <button class="btn sub" onClick=${openApp}>TaskBoard を開く</button>
+        <button class="btn ghost" onClick=${() => window.close()}>閉じる</button>
+      </div>
+    </div></div>`
+}
+
 function App() {
   const [session, setSession] = useState(undefined)
   useEffect(() => {
@@ -2794,6 +2842,7 @@ function App() {
   cacheUid = session?.user?.id || ''
   if (session === undefined) return html`<div class="center muted">読み込み中…</div>`
   if (!session) return html`<${Auth} />`
+  if (QUICK) return html`<${QuickAdd} session=${session} q=${QUICK} />`
   return html`<${Main} key=${session.user.id} session=${session} />`
 }
 
