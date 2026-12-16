@@ -665,6 +665,11 @@ button.lrow:hover { background: var(--hover); }
 .quick-n { margin-top: 6px; font-size: 12px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 3em; overflow: hidden; }
 .quick-b { display: flex; gap: 8px; justify-content: center; margin-top: 16px; }
 .quick .btn { width: auto; padding: 7px 14px; }
+.sendkey p { font-size: 13px; margin-bottom: 12px; }
+.sendkey ol { font-size: 13px; padding-left: 20px; margin: 4px 0 8px; display: grid; gap: 4px; }
+.copyrow { display: flex; gap: 6px; }
+.copyrow input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 13px; }
+.copyrow .btn { flex: none; }
 </style>
 </head>
 <body>
@@ -1782,6 +1787,47 @@ function useLog(userId, notify) {
 }
 
 const FOCUSABLE = 'input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]):not([tabindex="-1"]), [tabindex="0"]'
+// iPhone のショートカットなどから、画面を開かずに Inbox へ送るための専用キー（DB 関数 tb_inbox_add）
+const INBOX_ADD_URL = 'https://aowozgaddvxfrmxvhdms.supabase.co/rest/v1/rpc/tb_inbox_add?apikey=sb_publishable_UoEj1KjRpaoCH1f__MplAw_Yd6NOY0L'
+function CopyField({ label, value }) {
+  const [done, setDone] = useState(false)
+  const copy = async () => { try { await navigator.clipboard.writeText(value); setDone(true); setTimeout(() => setDone(false), 1500) } catch {} }
+  return html`<div class="field"><label>${label}</label>
+    <div class="copyrow"><input readonly value=${value} onFocus=${e => e.target.select()} /><button class="btn sub" onClick=${copy}>${done ? '✓' : 'コピー'}</button></div></div>`
+}
+function SendKeyModal({ onClose }) {
+  const [has, setHas] = useState(null), [key, setKey] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState('')
+  useEffect(() => { sb.rpc('tb_inbox_key_exists').then(({ data, error }) => error ? setErr(failMsg(error)) : setHas(!!data)) }, [])
+  const run = async (fn, after) => {
+    setBusy(true); setErr('')
+    const { data, error } = await sb.rpc(fn)
+    setBusy(false)
+    if (error) setErr(failMsg(error)); else after(data)
+  }
+  const issue = () => { if (has && !confirm('キーを作り直すと、今のキーを入れたショートカットは使えなくなります。作り直しますか？')) return; run('tb_inbox_new_key', k => { setKey(k); setHas(true) }) }
+  const revoke = () => { if (confirm('キーを無効にしますか？ショートカットから送れなくなります。')) run('tb_inbox_delete_key', () => { setKey(''); setHas(false) }) }
+  return html`<${Modal} title="iPhone から送る" onClose=${onClose}>
+    <div class="sendkey">
+      <p class="muted">iPhone のショートカットから、アプリを開かずに Inbox へ送るための専用キーです。このキーでできるのは Inbox への追加だけです。</p>
+      ${key ? html`
+        <${CopyField} label="キー（この画面を閉じると二度と表示されません）" value=${key} />
+        <${CopyField} label="送り先の URL" value=${INBOX_ADD_URL} />
+        <ol class="muted">
+          <li>ショートカットに「URL の内容を取得」を追加し、URL に上の「送り先の URL」を入れる</li>
+          <li>「方法」を POST、「本文を要求」を JSON にする</li>
+          <li>フィールドを2つ追加：<b>p_key</b>（テキスト）に上のキー、<b>p_content</b>（テキスト）に「ショートカットの入力」</li>
+        </ol>`
+      : has === null ? html`<p class="muted">確認中…</p>`
+      : html`<p>${has ? '✓ キーは発行済みです（キーの中身は安全のため表示できません）。' : 'まだキーがありません。'}</p>`}
+      ${err && html`<div class="msg err">${err}</div>`}
+      <div class="quick-b">
+        <button class="btn" disabled=${busy || has === null} onClick=${issue}>${has ? 'キーを作り直す' : 'キーを発行'}</button>
+        ${has && html`<button class="btn danger" disabled=${busy} onClick=${revoke}>無効にする</button>`}
+      </div>
+    </div>
+  </${Modal}>`
+}
+
 function Modal({ title, onClose, children }) {
   const sheet = useRef()
   useEffect(() => {
@@ -2721,6 +2767,7 @@ function Main({ session }) {
   const { items, columns, categories, loading, online, act } = useBoard(session.user.id, notify)
   const offline = useOffline()
   const [catsOpen, setCatsOpen] = useState(false)
+  const [keyOpen, setKeyOpen] = useState(false)
   const log = useLog(session.user.id, notify)
   const runAct = log.running && log.actions.find(a => a.id === log.running.action_id)
   const [savedTab, setTab] = useLS('tb_tab', 'inbox')
@@ -2750,6 +2797,7 @@ function Main({ session }) {
       <span class=${'sync' + (online && !offline ? '' : ' off')} title=${offline ? 'オフライン' : online ? '同期中' : '同期できていません'}></span>
       <${DotMenu} label="アカウント" render=${close => html`
         <div class="msec" style="font-weight:400">${session.user.email}</div>
+        <${MI} icon="📲" label="iPhone から送る" onClick=${() => { close(); setKeyOpen(true) }} />
         <${MI} icon="⟳" label="再読み込み" onClick=${() => { close(); location.reload() }} />
         <div class="msep"></div>
         <${MI} icon="⎋" label="ログアウト" onClick=${() => { close(); sb.auth.signOut() }} />`} />
@@ -2762,6 +2810,7 @@ function Main({ session }) {
     <nav class="bnav" aria-label="画面の切り替え">${TABS.map(t => tabBtn(t, true))}</nav>
     ${detailItem && html`<${ItemDetail} key=${detailItem.id} item=${detailItem} columns=${columns} categories=${categories} act=${act} onClose=${() => setDetailId(null)} openCats=${() => setCatsOpen(true)} />`}
     ${catsOpen && html`<${CategoryModal} categories=${categories} items=${items} act=${act} onClose=${() => setCatsOpen(false)} />`}
+    ${keyOpen && html`<${SendKeyModal} onClose=${() => setKeyOpen(false)} />`}
     ${toast && html`<div class="toast" key=${toast.k} role="status">
         <span>${toast.msg}</span>
         ${toast.undo && html`<button onClick=${() => { const u = toast.undo; setToast(null); u() }}>元に戻す</button>`}
